@@ -1,0 +1,331 @@
+% -----------------------------------------------------------------------------
+% 3D 분자 구조 기반 쌍극자 모멘트 시각화 프로젝트 — 기술 보고서
+% 권장 컴파일: XeLaTeX 또는 LuaLaTeX
+%   xelatex reading_exploration_dipole_vectors.tex
+% 그림: 본 파일과 같은 디렉터리의 figures/ 폴더에 PNG 또는 PDF를 두고 파일명만 맞춥니다.
+% -----------------------------------------------------------------------------
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{kotex}
+\usepackage{amsmath,amssymb}
+\usepackage{geometry}
+\geometry{margin=25mm}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{black!20},
+  columns=fullflexible,
+}
+
+\newcommand{\figplaceholder}[2]{%
+  \begin{center}
+    \fbox{\parbox[c][0.22\textwidth][c]{0.85\textwidth}{\centering\vspace{2.5cm}\texttt{#1}\\[0.5em]\small #2\vspace{2.5cm}}}
+  \end{center}
+}
+
+\title{삼차원 분자 구조를 이용한 쌍극자 모멘트 계산 및 시각화\\
+  \large\texttt{dipole-visualizer} 프로젝트 기술 문서}
+\author{작성자 성명\\소속}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent\textbf{초록.}\quad
+본 프로젝트는 분자의 삼차원 원자 좌표와 결합 정보를 바탕으로, 각 결합에 대한 쌍극자 벡터를 정의한 뒤 벡터 합으로 순 쌍극자 모멘트의 크기와 방향을 계산한다.
+교육용 근사로서 전기음성도 차이와 결합 길이로부터 결합 쌍극자 크기를 추정하는 함수와, 사전에 결합 쌍극자 크기가 주어진 예제 분자 집합을 함께 제공한다.
+웹 기반 사용자 인터페이스에서는 React~Three.js 환경에서 분자 골격, 결합 쌍극자·순 모멘트 화살표, 결합각 주석을 표시하며, 미국 국립생물정보학 센터 PubChem의 PUG REST API를 통해 임의 화합물의 3D 구조를 불러와 동일 파이프라인을 적용할 수 있다.
+\end{abstract}
+
+\noindent\textbf{주제어:}\quad
+쌍극자 모멘트; 벡터 합; 분자 시각화; PubChem; React Three Fiber
+
+
+\section{서론}
+
+\subsection{목적}
+분자의 극성은 실험 화학과 분자 설계에서 널리 쓰이며, 전통적인 교재에서는 선형·비선형 구조에 따른 \emph{벡터 상쇄}를 설명한다.
+본 프로젝트는 그 아이디어를 그대로 구현에 옮겨, 실제 3D 좌표 위에서 결합 쌍극자 벡터를 더해 순 모멘트를 수치화하고, 사용자가 회전·모드 전환을 통해 기하와 숫자의 대응을 확인할 수 있도록 하는 것을 목적으로 한다.
+
+\subsection{범위와 비범위}
+\textbf{포함:} 원자 위치(\AA), 결합 리스트, 결합 차수, 원소별 전기음성도를 입력으로 받아 결합 쌍극자의 방향·크기를 정하고 합벡터를 계산한다.
+미리 실험 쌍극자 모멘트가 부여된 예제 분자에 대해서는 상대 오차를 패널에 표시한다.
+
+\textbf{제외:} 전자 상관, 용매 효과, 분자 오비탈 수준의 전하 분포 계산 등 \emph{ab initio} 또는 분자역학에 해당하는 물리 모형은 다루지 않는다.
+PubChem에서 불러온 분자는 \texttt{experimentalDipole} 필드를 채우지 않으며, 결합 쌍극자 크기는 본문 §\ref{sec:estimate}의 추정식에 의존한다.
+
+
+\section{이론적 배경}
+\label{sec:theory}
+
+\subsection{결합 쌍극자와 순 모멘트}
+이원자 결합 $A\text{--}B$에서 전기음성도가 더 작은 쪽을 부분 양전하 $\delta+$, 더 큰 쪽을 $\delta-$로 두면, 결합 쌍극자 벡터 $\vec{\mu}_i$는 $\delta+$에서 $\delta-$를 향하는 결합축 방향으로 잡는 것이 일반적이다.
+크기 $|\vec{\mu}_i|$는 본 프로젝트에서는 데이터에 명시된 값을 쓰거나 §\ref{sec:estimate}의 추정식으로 얻는다.
+
+$i$번째 결합에 대해 단위 방향 벡터 $\hat{\mathbf{r}}_i$와 크기 $\mu_i$를 두면
+\begin{equation}
+  \vec{\mu}_i = \mu_i\,\hat{\mathbf{r}}_i .
+\end{equation}
+분자 전체의 순 쌍극자 모멘트는
+\begin{equation}
+  \label{eq:sum}
+  \vec{\mu}_{\mathrm{mol}} = \sum_i \vec{\mu}_i ,
+  \qquad
+  |\vec{\mu}_{\mathrm{mol}}| = \lVert \vec{\mu}_{\mathrm{mol}} \rVert .
+\end{equation}
+좌표계는 데이터에 주어진 분자 고유 좌표를 따르며, 분자 전체의 평행 이동은 각 $\vec{\mu}_i$가 결합 방향만 의존하므로 $|\vec{\mu}_{\mathrm{mol}}|$에는 영향을 주지 않는다(순전기학적 쌍극자의 원점 무관성과 같은 취지의 모형 가정).
+
+\subsection{단위}
+좌표와 반지름은 \AA{} 단위이며, 쌍극자는 드바이(D)로 표시한다.
+코드 상 변환 상수 \texttt{4.803}은 $\mathrm{e{\cdot}\AA}$에서 D로 넘기기 위한 근사 계수로 쓰인다(\texttt{moleculeConverter.ts}).
+
+
+\section{소프트웨어 스택 및 디렉터리 구조}
+
+\subsection{기술 스택}
+\begin{itemize}
+  \item \textbf{런타임·번들:} TypeScript, Vite (\texttt{npm run dev}, \texttt{npm run build})
+  \item \textbf{UI:} React 19, Tailwind CSS 4
+  \item \textbf{3D:} three.js, \texttt{@react-three/fiber}, \texttt{@react-three/drei} (궤도 조작 등), \texttt{@react-spring/three} (장면 전환 페이드)
+  \item \textbf{상태:} Zustand (\texttt{moleculeStore.ts})
+\end{itemize}
+
+\subsection{주요 소스 파일}
+\begin{center}
+\small
+\begin{tabular}{ll}
+  \toprule
+  경로 & 역할 \\
+  \midrule
+  \texttt{src/types/index.ts} & \texttt{Atom}, \texttt{Bond}, \texttt{Molecule}, 쌍극자 결과 타입 \\
+  \texttt{src/data/molecules.ts} & 예제 분자 좌표·결합 쌍극자 크기·실험 순모멘트 \\
+  \texttt{src/lib/dipoleCalculator.ts} & 벡터 연산, 결합별 $\vec{\mu}_i$, 순모멘트 \\
+  \texttt{src/lib/moleculeConverter.ts} & PubChem RAW $\rightarrow$ 내부 \texttt{Molecule}, 추정 결합 쌍극자 \\
+  \texttt{src/lib/pubchemClient.ts} & PUG REST (\texttt{name}, \texttt{smiles}, \texttt{record\_type=3d}) \\
+  \texttt{src/lib/angleCalculator.ts} & 결합각·이등분선(레이블 배치) \\
+  \texttt{src/store/moleculeStore.ts} & 선택 분자, 계산 결과, UI 플래그, 검색 \\
+  \texttt{src/components/viewer/MoleculeViewer.tsx} & 캔버스 진입점 \\
+  \texttt{src/components/viewer/MoleculeScene.tsx} & 조명, 원자·결합, 화살표·각 레이어 \\
+  \texttt{src/components/arrows/BondDipoleLayer.tsx}, \texttt{TotalDipoleLayer.tsx} & 시각화 \\
+  \texttt{src/components/ui/ResultPanel.tsx} & 수치 패널, 결합각 요약 \\
+  \texttt{src/App.tsx} & 레이아웃, 개발용 결합각 검증 (\texttt{useEffect}) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+
+\section{데이터 모델}
+
+\subsection{\texttt{Atom}}
+각 원자는 식별자, 원소 기호, 위치 벡터$(x,y,z)$, Pauling 스케일 전기음성도, CPK 색, van der Waals 반지름을 갖는다(\texttt{molecules.ts}의 프리셋은 고정된 전기음성도 표를 사용).
+
+\subsection{\texttt{Bond}}
+결합은 양 끝 원자 id와 \emph{이미 결정된} 결합 쌍극자 크기(단위 D)를 저장한다.
+프리셋 분자는 교육적 타당성을 위해 문헌값에 가깝게 수동 지정하고, PubChem 경로에서는 §\ref{sec:estimate}로 채운다.
+
+\subsection{\texttt{Molecule}}
+분자 메타데이터와 함께 \texttt{experimentalDipole} 선택 필드를 둔다.
+값이 있으면 결과 패널에서 계산된 $|\vec{\mu}_{\mathrm{mol}}|$와 상대 오차(\%)를 표시한다.
+
+
+\section{핵심 알고리즘}
+
+\subsection{결합 쌍극자 벡터 (\texttt{calcBondDipoleVector})}
+두 원자 $a_1$, $a_2$의 전기음성도를 비교해 $\delta+$ 쪽을 \texttt{from}, $\delta-$ 쪽을 \texttt{to}로 정한다.
+\begin{equation}
+  \mathbf{r}_{\mathrm{raw}} = \mathbf{r}_{\mathrm{to}} - \mathbf{r}_{\mathrm{from}}, \qquad
+  \hat{\mathbf{r}} = \frac{\mathbf{r}_{\mathrm{raw}}}{\lVert \mathbf{r}_{\mathrm{raw}}\rVert}, \qquad
+  \vec{\mu}_i = \mu_i\,\hat{\mathbf{r}} .
+\end{equation}
+$\mu_i$는 해당 \texttt{Bond}의 \texttt{bondDipoleMagnitude}이다.
+
+\subsection{분자 쌍극자 (\texttt{calculateMolecularDipole})}
+모든 결합에 대해 위 벡터를 합산하고 노름을 취한다.
+실험값이 양수일 때만 상대 오차를 $|\,|\mu|_{\mathrm{calc}} - |\mu|_{\mathrm{exp}}\,|/|\mu|_{\mathrm{exp}}\times 100\%$로 계산한다.
+
+\subsection{질량중심 (\texttt{calcCenterOfMass})}
+시각화에서 순 모멘트 화살표의 기준점 등에 쓰인다.
+원소별 원자 질량 표를 사용하며, 데이터에 없는 원소는 원소 데이터 모듈 또는 원자번호 대체값으로 처리한다.
+
+\subsection{결합 쌍극자 크기 추정 (\texttt{estimateBondDipole})}
+\label{sec:estimate}
+원소 $1$, $2$의 Pauling 전기음성도 $\chi_1$, $\chi_2$, 결합 길이 $L$(\AA), 결합 차수 $n$에 대해 코드는 다음 형태를 사용한다.
+\begin{align}
+  \Delta\chi &= |\chi_1 - \chi_2|, \\
+  f_{\mathrm{ionic}} &= 1 - \exp\!\bigl(-0.25\,\Delta\chi^2\bigr), \\
+  \mu_{\mathrm{base}} &= f_{\mathrm{ionic}}\,L\times 4.803 ,\\
+  m &= \begin{cases}
+    1.7 & n=3 \\ 1.4 & n=2 \\ 1.0 & \text{그 외}
+  \end{cases}
+  \qquad
+  \mu \approx \mu_{\mathrm{base}}\cdot m .
+\end{align}
+이 식은 교육용 스케일링이며, 특정 분자에서 실험 순모멘트와 일치함을 보장하지 않는다.
+
+
+\section{PubChem 연동}
+
+\subsection{요청}
+\texttt{fetchByName}: GET \\
+\path{https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{name}/record/JSON?record_type=3d}.
+
+\texttt{fetchBySmiles}: 동일 엔드포인트에 대해 POST, \\
+\texttt{application/x-www-form-urlencoded} 본문으로 SMILES를 전달한다(URL 길이 제한 회피).
+
+\subsection{변환 파이프라인 (\texttt{convertToMolecule})}
+\begin{enumerate}
+  \item 원자번호로 원소 기호·전기음성도·색·반지름을 부여한다.
+  \item 원자 질량으로 질량중심을 구해 모든 좌표를 평행이동하여 원점에 질량중심을 둔다.
+  \item 각 결합에 대해 길이와 차수로 $\mu$를 추정해 \texttt{Bond}를 생성한다.
+  \item \texttt{id}는 \texttt{pubchem:\textit{입력문자열}} 형태이며, 이 경우 \texttt{isCustomMolecule} 플래그가 참이 되어 UI에서 추정치 경고를 띄운다.
+\end{enumerate}
+
+
+\section{사용자 인터페이스 및 시각화}
+
+\subsection{레이아웃}
+데스크톱에서는 좌측 전역에 3D 뷰, 우측에 결과 패널(\texttt{ResultPanel})을 배치한다.
+\texttt{App.tsx}는 \texttt{useMediaQuery}로 좁은 화면에서 결과 패널을 하단 드로어로 옮긴다.
+
+\subsection{시각화 모드 (\texttt{ViewModeToggle})}
+\begin{itemize}
+  \item \textbf{결합 쌍극자:} 각 결합에 대한 $\vec{\mu}_i$ 화살표(\texttt{BondDipoleLayer}).
+  \item \textbf{전체 모멘트:} $\vec{\mu}_{\mathrm{mol}}$ 하나를 질량중심 근처에서 표시(\texttt{TotalDipoleLayer}).
+  \item \textbf{성분 분해 표시:} 순모멘트 모드에서 결합 벡터 성분을 함께 보여준다(\texttt{showDecomposed}).
+  \item \textbf{자동 회전}, \textbf{결합각 표시}: 각각 \texttt{MoleculeScene}의 \texttt{useFrame} 회전과 \texttt{BondAngleLayer} 가시성과 연결된다.
+\end{itemize}
+
+\subsection{결과 패널}
+모드 A에서는 결합별 $(\mu_x,\mu_y,\mu_z)$와 $|\mu|$를 카드 형태로 나열하고, 모드 B에서는 합벡터 분량과 $|\vec{\mu}_{\mathrm{mol}}|$, 실험값·오차, 간단한 $\delta-$ 방향 힌트(전기음성도 최대 원소 기준 휴리스틱)를 표시한다.
+\texttt{extractBondAngles}로 중심 원자당 가능한 각을 구하고, 같은 라벨(\texttt{X–Y–Z})의 각도는 평균 내어 목록으로 보여 준다.
+
+
+\section{검증 및 개발용 점검}
+
+\subsection{콘솔 검증 (\texttt{dipoleCalculator.ts})}
+모듈 하단에서 \texttt{water}, \texttt{co2}, \texttt{nh3}, \texttt{hf}에 대해 $|\vec{\mu}_{\mathrm{mol}}|$와 실험값 오차를 \texttt{console.log}로 출력한다(번들에 포함될 때 실행됨).
+
+\subsection{결합각 스모크 테스트 (\texttt{App.tsx})}
+마운트 시 \texttt{extractBondAngles} 결과를 물, 암모니아, 메테인, 삼플루오린화 붕소의 대표 각과 비교하고, $2^\circ$ 이내 여부를 경고 로그로 남긴다.
+
+
+\section{예제 분자 집합}
+표~\ref{tab:presets}는 \texttt{molecules.ts}에 정의된 프리셋과 실험 순모멘트(참고용)를 요약한다.
+실제 계산값은 프로그램 실행 후 결과 패널에서 확인하거나, 동일 소스의 결합 쌍극자 크기와 기하로 재현할 수 있다.
+
+\begin{table}[htbp]
+  \centering
+  \caption{프리셋 분자와 코드에 기재된 실험 순모멘트(D)}
+  \label{tab:presets}
+  \begin{tabular}{lllp{5.2cm}}
+    \toprule
+    id & 분식 & 실험 $|\mu|$ (D) & 비고(파일 내 설명) \\
+    \midrule
+    \texttt{water} & H$_2$O & 1.85 & 굽은형, 약 104.5$^\circ$ \\
+    \texttt{nh3} & NH$_3$ & 1.47 & 삼각뿔형 \\
+    \texttt{co2} & CO$_2$ & 0 & 직선형 상쇄 \\
+    \texttt{methane} & CH$_4$ & 0 & 정사면체 상쇄 \\
+    \texttt{hf} & HF & 1.82 & 이원자 \\
+    \texttt{so2} & SO$_2$ & 1.63 & 굽은형 \\
+    \texttt{bf3} & BF$_3$ & 0 & 평면 삼각형 상쇄 \\
+    \texttt{ch3cl} & CH$_3$Cl & 1.87 & C--Cl 극성 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+
+\section{시연 그림 자리}
+아래 그림들은 \texttt{figures/} 폴더에 같은 파일명으로 이미지를 넣으면 자동으로 포함된다.
+컴파일 전 준비가 안 되었으면 \emph{해당 \texttt{figure} 블록 전체를 주석 처리}하거나, 빈 파일 대신 아래 예시처럼 \texttt{\textbackslash figplaceholder}를 유지해 박스를 두어도 된다.
+
+\begin{figure}[htbp]
+  \centering
+  % --- 이미지 준비 후 아래 줄의 주석을 해제하고 placeholder 블록을 삭제하세요 ---
+  % \includegraphics[width=0.92\textwidth]{figures/fig01_overview.png}
+  \figplaceholder{fig01\_overview.png}{전체 UI: 3D 뷰 + 우측 패널(또는 모바일 드로어)}
+  \caption{애플리케이션 전체 레이아웃.}
+  \label{fig:overview}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  % \includegraphics[width=0.92\textwidth]{figures/fig02_bond_mode.png}
+  \figplaceholder{fig02\_bond\_mode.png}{결합 쌍극자 모드 + (선택) 성분 분해}
+  \caption{결합 쌍극자 모드에서 각 결합 벡터가 표시된 상태.}
+  \label{fig:bondmode}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  % \includegraphics[width=0.92\textwidth]{figures/fig03_total_mode.png}
+  \figplaceholder{fig03\_total\_mode.png}{전체 모멘트 모드, 순 벡터 강조}
+  \caption{순 쌍극자 모멘트 단일 화살표 표시.}
+  \label{fig:totalmode}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  % \includegraphics[width=0.92\textwidth]{figures/fig04_pubchem_search.png}
+  \figplaceholder{fig04\_pubchem\_search.png}{직접 검색(영문명 또는 SMILES) 및 결과}
+  \caption{PubChem 검색으로 불러온 분자와 추정치 경고 표시.}
+  \label{fig:pubchem}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  % \includegraphics[width=0.92\textwidth]{figures/fig05_bond_angles.png}
+  \figplaceholder{fig05\_bond\_angles.png}{결합각 레이블 및 패널의 각도 목록}
+  \caption{결합각 시각화와 결과 패널의 각도 요약.}
+  \label{fig:angles}
+\end{figure}
+
+
+\section{한계 및 향후 개선}
+\begin{itemize}
+  \item 결합 쌍극자 크기는 프리셋에서는 수동, PubChem 경로에서는 경험식에 의존하므로 정량 예측 도구가 아니다.
+  \item 좌표가 실험 구조와 다르거나(동위원체, 용매) 분자가 대칭성을 깨는 요동이 큰 경우 모형 오차가 커진다.
+  \item PubChem 3D는 생성 또는 실험 혼합 계열일 수 있어, 동일 화학식이라도 콘포머에 따라 벡터 합이 달라질 수 있다.
+\end{itemize}
+
+
+\section{결론}
+본 프로젝트는 3D 분자 구조 위에서 결합 쌍극자를 벡터로 두고 합산하는 과정을 웹에서 즉시 시각화할 수 있게 한다.
+프리셋 분자에 실험 순모멘트를 붙여 교육적 검증을 지원하고, PubChem 연동으로 임의 화합물에 대한 \emph{정성적} 극성 논의를 확장할 수 있다.
+
+
+\section*{실행 방법 요약}
+\begin{lstlisting}
+cd dipole-visualizer
+npm install
+npm run dev   # 개발 서버
+npm run build # 프로덕션 빌드
+\end{lstlisting}
+
+
+\begin{thebibliography}{99}
+  \bibitem{pubchem}
+    National Library of Medicine, PubChem — PUG REST 서비스 문서: \url{https://pubchem.ncbi.nlm.nih.gov/docs/pug-rest}.
+  \bibitem{r3f}
+    React Three Fiber 문서: \url{https://docs.pmnd.rs/react-three-fiber/getting-started/introduction}.
+\end{thebibliography}
+
+\appendix
+\section{그림 파일 체크리스트}
+\texttt{figures/fig01\_overview.png},
+\texttt{fig02\_bond\_mode.png},
+\texttt{fig03\_total\_mode.png},
+\texttt{fig04\_pubchem\_search.png},
+\texttt{fig05\_bond\_angles.png}
+(PDF를 쓸 경우 확장자만 변경 가능.)
+
+\end{document}
